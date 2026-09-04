@@ -1,0 +1,17 @@
+# Ignore frontend node packages completely
+node_modules/
+frontend/node_modules/
+.next/
+
+# Ignore python cache and virtual environments
+__pycache__/
+*.pyc
+.env
+venv/
+
+# Ignore massive AI weights or datasets
+*.safetensors
+*.bin
+*.pt
+*.gguf
+checkpoint-*/
