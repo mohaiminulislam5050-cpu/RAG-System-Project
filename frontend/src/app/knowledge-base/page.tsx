@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Header from '@/components/Header';
-import { fetchDocuments, ingestDocument } from '@/lib/api';
+import { useUploadState, UploadTab } from '@/components/UploadStateProvider';
+import { deleteDocument, fetchDocuments, ingestDocument } from '@/lib/api';
 import { DocumentInfo } from '@/types';
 
 // Source type badge colors
@@ -13,22 +14,31 @@ const TYPE_COLORS: Record<string, string> = {
 };
 
 // Upload tab options
-const TABS = ['PDF File', 'Markdown File', 'Web Page'] as const;
-type TabType = (typeof TABS)[number];
+const TABS: UploadTab[] = ['PDF File', 'Markdown File', 'Web Page'];
 
 export default function KnowledgeBasePage() {
   // Upload state
-  const [activeTab, setActiveTab] = useState<TabType>('PDF File');
-  const [url, setUrl] = useState('');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [customTitle, setCustomTitle] = useState('');
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadResult, setUploadResult] = useState<{ success: boolean; message: string } | null>(null);
+  const {
+    activeTab,
+    setActiveTab,
+    url,
+    setUrl,
+    selectedFile,
+    setSelectedFile,
+    customTitle,
+    setCustomTitle,
+    isUploading,
+    setIsUploading,
+    uploadResult,
+    setUploadResult,
+  } = useUploadState();
 
   // Document list state
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deletingDocumentId, setDeletingDocumentId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -50,6 +60,21 @@ export default function KnowledgeBasePage() {
   useEffect(() => {
     loadDocuments();
   }, [loadDocuments]);
+
+  async function handleDelete(doc: DocumentInfo) {
+    if (!window.confirm(`Delete "${doc.title}" and all its indexed chunks?`)) return;
+
+    setDeletingDocumentId(doc.id);
+    setDeleteError(null);
+    try {
+      await deleteDocument(doc.id);
+      setDocuments((current) => current.filter((item) => item.id !== doc.id));
+    } catch (err: unknown) {
+      setDeleteError(err instanceof Error ? err.message : 'Failed to delete document');
+    } finally {
+      setDeletingDocumentId(null);
+    }
+  }
 
   // Handle file selection
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -314,6 +339,10 @@ export default function KnowledgeBasePage() {
               </button>
             </div>
 
+            {deleteError && (
+              <p role="alert" className="mb-3 text-sm text-red-400">{deleteError}</p>
+            )}
+
             {isLoadingDocs ? (
               <div className="flex items-center justify-center py-12">
                 <svg className="animate-spin h-6 w-6 text-accent-blue" viewBox="0 0 24 24">
@@ -379,6 +408,25 @@ export default function KnowledgeBasePage() {
                       <span className="text-gray-500 text-xs font-mono">
                         {doc.chunks_count} chunks
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(doc)}
+                        disabled={deletingDocumentId !== null}
+                        aria-label={`Delete ${doc.title}`}
+                        title="Delete document"
+                        className="rounded-md p-2 text-gray-400 hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                      >
+                        {deletingDocumentId === doc.id ? (
+                          <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                          </svg>
+                        ) : (
+                          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 7h12m-10 0V5h8v2m-9 0 1 13h8l1-13M10 11v5m4-5v5" />
+                          </svg>
+                        )}
+                      </button>
                     </div>
                   </div>
                 ))}

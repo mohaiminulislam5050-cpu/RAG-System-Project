@@ -20,16 +20,52 @@ interface Message {
   content: string;
 }
 
-interface StoredChatState {
-  messages: Message[];
-  sources: SourceDocument[];
-  traceLogs: TraceLog[];
-  citations: CitationData[];
-  sourcesOpen: boolean;
-  traceOpen: boolean;
+const CHAT_STORAGE_KEY = 'ask-my-doc:chat-state:v1';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const CHAT_STORAGE_KEY = 'ask-my-doc:chat-state:v1';
+function restoreMessages(value: unknown): Message[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is Message =>
+    isRecord(item)
+    && (item.role === 'user' || item.role === 'assistant')
+    && typeof item.content === 'string'
+  );
+}
+
+function restoreSources(value: unknown): SourceDocument[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).filter((item) => typeof item.document_id === 'string').map((item) => ({
+    doc_ref: typeof item.doc_ref === 'string' ? item.doc_ref : 'Document',
+    document_id: item.document_id as string,
+    title: typeof item.title === 'string' ? item.title : 'Untitled document',
+    source_type: typeof item.source_type === 'string' ? item.source_type : 'unknown',
+    relevance_score: Number.isFinite(Number(item.relevance_score)) ? Number(item.relevance_score) : 0,
+    snippet: typeof item.snippet === 'string' ? item.snippet : '',
+  }));
+}
+
+function restoreTraceLogs(value: unknown): TraceLog[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((item) => ({
+    timestamp: typeof item.timestamp === 'string' ? item.timestamp : '',
+    level: typeof item.level === 'string' ? item.level : 'INFO',
+    message: typeof item.message === 'string' ? item.message : '',
+  }));
+}
+
+function restoreCitations(value: unknown): CitationData[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord)
+    .filter((item) => typeof item.ref === 'string' && typeof item.document_id === 'string')
+    .map((item) => ({
+      ref: item.ref as string,
+      title: typeof item.title === 'string' ? item.title : 'Untitled document',
+      document_id: item.document_id as string,
+    }));
+}
 
 /**
  * Parse [Doc N] citation patterns in text and return segments that
@@ -86,17 +122,23 @@ export default function ChatPanel({ onDocumentSelect }: ChatPanelProps) {
     try {
       const stored = window.sessionStorage.getItem(CHAT_STORAGE_KEY);
       if (stored) {
-        const state = JSON.parse(stored) as StoredChatState;
-        setMessages(state.messages || []);
-        setSources(state.sources || []);
-        setTraceLogs(state.traceLogs || []);
-        setCitations(state.citations || []);
-        setSourcesOpen(state.sourcesOpen ?? true);
-        setTraceOpen(state.traceOpen ?? true);
+        const state: unknown = JSON.parse(stored);
+        if (isRecord(state)) {
+          setMessages(restoreMessages(state.messages));
+          setSources(restoreSources(state.sources));
+          setTraceLogs(restoreTraceLogs(state.traceLogs));
+          setCitations(restoreCitations(state.citations));
+          setSourcesOpen(typeof state.sourcesOpen === 'boolean' ? state.sourcesOpen : true);
+          setTraceOpen(typeof state.traceOpen === 'boolean' ? state.traceOpen : true);
+        }
       }
     } catch (error) {
       console.warn('Could not restore the saved chat session:', error);
-      window.sessionStorage.removeItem(CHAT_STORAGE_KEY);
+      try {
+        window.sessionStorage.removeItem(CHAT_STORAGE_KEY);
+      } catch {
+        // Storage can be unavailable in restricted browser contexts.
+      }
     } finally {
       setHasRestoredSession(true);
     }
@@ -113,7 +155,11 @@ export default function ChatPanel({ onDocumentSelect }: ChatPanelProps) {
       sourcesOpen,
       traceOpen,
     };
-    window.sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(state));
+    try {
+      window.sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(state));
+    } catch (error) {
+      console.warn('Could not save the chat session:', error);
+    }
   }, [hasRestoredSession, messages, sources, traceLogs, citations, sourcesOpen, traceOpen]);
 
   const handleSubmit = useCallback(
@@ -131,7 +177,9 @@ export default function ChatPanel({ onDocumentSelect }: ChatPanelProps) {
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: userMessage, model: 'gemma:latest' }),
+          // Let the backend use DEFAULT_LLM from configuration. Keeping a
+          // hard-coded model here can request an Ollama model that isn't installed.
+          body: JSON.stringify({ query: userMessage }),
         });
 
         if (!response.ok) {
@@ -166,13 +214,14 @@ export default function ChatPanel({ onDocumentSelect }: ChatPanelProps) {
 
               // Handle metadata event
               if (parsed.type === 'metadata') {
-                setSources(parsed.sources || []);
-                setTraceLogs(parsed.trace_logs || []);
-                setCitations(parsed.citations || []);
+                const nextSources = restoreSources(parsed.sources);
+                setSources(nextSources);
+                setTraceLogs(restoreTraceLogs(parsed.trace_logs));
+                setCitations(restoreCitations(parsed.citations));
 
                 // Auto-select first source document for the viewer
-                if (parsed.sources?.length > 0) {
-                  onDocumentSelect(parsed.sources[0].document_id);
+                if (nextSources.length > 0) {
+                  onDocumentSelect(nextSources[0].document_id);
                 }
                 continue;
               }
@@ -295,7 +344,7 @@ export default function ChatPanel({ onDocumentSelect }: ChatPanelProps) {
                     return (
                       <CitationPill
                         key={segIdx}
-                        ref={seg.ref}
+                        citationRef={seg.ref}
                         onClick={() => {
                           if (seg.documentId) {
                             onDocumentSelect(seg.documentId);

@@ -87,7 +87,9 @@ export default function SourceAccordion({ sources, isOpen, onToggle }: SourceAcc
                     [{source.doc_ref}] {source.title}
                   </span>
                   <span className="text-xs font-mono text-gray-400 ml-2 shrink-0">
-                    {source.relevance_score.toFixed(2)}
+                    {Number.isFinite(Number(source.relevance_score))
+                      ? Number(source.relevance_score).toFixed(2)
+                      : '0.00'}
                   </span>
                 </div>
                 <p className="text-xs text-gray-500 italic line-clamp-2">

@@ -91,3 +91,18 @@ async def get_document_content(document_id: str, request: Request):
     ]
 
     return {"document": document_info, "chunks": chunk_infos}
+
+
+@router.delete("/documents/{document_id}", status_code=204)
+async def delete_document(document_id: str, request: Request):
+    """Delete a document and its related chunks and embeddings."""
+    supabase = request.app.state.supabase
+    response = (
+        supabase.table("documents")
+        .delete()
+        .eq("id", document_id)
+        .select("id")
+        .execute()
+    )
+    if not response.data:
+        raise HTTPException(status_code=404, detail="Document not found.")

@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { UploadStateProvider } from '@/components/UploadStateProvider';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -9,7 +10,9 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className="dark">
-      <body className="antialiased">{children}</body>
+      <body className="antialiased">
+        <UploadStateProvider>{children}</UploadStateProvider>
+      </body>
     </html>
   );
 }

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile, File, Form
@@ -13,9 +14,17 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 
+def _bad_ingest_request(detail: str) -> HTTPException:
+    """Log the actionable cause before returning a client error."""
+    logger.warning("Document ingestion rejected: %s", detail)
+    return HTTPException(status_code=400, detail=detail)
+
+
 # ---------------------------------------------------------------------------
-# Recursive text splitter (no langchain dependency)
+# Token-aware text splitter (no extra tokenizer dependency)
 # ---------------------------------------------------------------------------
+
+_TOKEN_PATTERN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 
 def _recursive_split(
     text: str,
@@ -23,64 +32,37 @@ def _recursive_split(
     chunk_overlap: int,
     separators: list[str] | None = None,
 ) -> list[str]:
-    """Split text recursively by separators until chunks fit within chunk_size.
+    """Split into approximate tokenizer-token windows with token overlap.
 
-    Strategy: try splitting by each separator in order. If a resulting chunk
-    still exceeds chunk_size, recurse with the next separator. Overlap is
-    prepended from the tail of the previous chunk.
+    Ollama's embedding tokenizer is not exposed by this app, so words and
+    punctuation are counted as practical token approximations. Boundaries are
+    moved to paragraph/sentence ends when that keeps the chunk near its target.
     """
-    if separators is None:
-        separators = ["\n\n", "\n", ". ", " ", ""]
-
-    if not text or len(text) <= chunk_size:
-        return [text] if text.strip() else []
-
-    final_chunks: list[str] = []
-    current_sep = separators[0]
-    remaining_seps = separators[1:] if len(separators) > 1 else [""]
-
-    # Split by the current separator
-    if current_sep:
-        parts = text.split(current_sep)
-    else:
-        # Last resort: split by individual characters
-        parts = list(text)
-
-    current_chunk = ""
-
-    for part in parts:
-        # Add the separator back (except for the empty-string fallback)
-        candidate = current_chunk + (current_sep if current_sep else "") + part
-        candidate = candidate.strip()
-
-        if len(candidate) <= chunk_size:
-            current_chunk = current_chunk + (current_sep if current_sep else "") + part
-        else:
-            # Flush current chunk
-            if current_chunk.strip():
-                final_chunks.append(current_chunk.strip())
-
-            if len(part) > chunk_size:
-                # Recurse with remaining separators
-                sub_chunks = _recursive_split(part, chunk_size, 0, remaining_seps)
-                final_chunks.extend(sub_chunks)
-                current_chunk = ""
-            else:
-                current_chunk = part
-
-    if current_chunk.strip():
-        final_chunks.append(current_chunk.strip())
-
-    # Apply overlap
-    if chunk_overlap > 0 and len(final_chunks) > 1:
-        overlapped = [final_chunks[0]]
-        for i in range(1, len(final_chunks)):
-            prev = overlapped[-1]
-            overlap_text = prev[-chunk_overlap:] if len(prev) > chunk_overlap else prev
-            overlapped.append(overlap_text + " " + final_chunks[i])
-        final_chunks = overlapped
-
-    return final_chunks
+    del separators  # retained for compatibility with existing callers
+    matches = list(_TOKEN_PATTERN.finditer(text))
+    if not matches:
+        return []
+    size = max(1, chunk_size)
+    overlap = min(max(0, chunk_overlap), size - 1)
+    chunks: list[str] = []
+    start = 0
+    while start < len(matches):
+        end = min(start + size, len(matches))
+        if end < len(matches):
+            # Prefer a natural boundary in the final 15% of the window.
+            floor = start + max(1, int(size * 0.85))
+            for idx in range(end - 1, floor - 1, -1):
+                gap = text[matches[idx].end():matches[idx + 1].start()]
+                if "\n\n" in gap or matches[idx].group() in {".", "!", "?"}:
+                    end = idx + 1
+                    break
+        chunk = text[matches[start].start():matches[end - 1].end()].strip()
+        if chunk:
+            chunks.append(chunk)
+        if end == len(matches):
+            break
+        start = max(start + 1, end - overlap)
+    return chunks
 
 
 def _split_text_with_page_markers(
@@ -126,9 +108,8 @@ async def ingest_document(
 ):
     """Ingest a document (PDF, Markdown, or Web URL) into the RAG system."""
     if source_type not in ("pdf", "markdown", "web"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid source_type '{source_type}'. Must be pdf, markdown, or web.",
+        raise _bad_ingest_request(
+            f"Invalid source_type '{source_type}'. Must be pdf, markdown, or web."
         )
 
     config = request.app.state.config
@@ -140,11 +121,19 @@ async def ingest_document(
     # ------------------------------------------------------------------
     if source_type == "pdf":
         if not file:
-            raise HTTPException(status_code=400, detail="File is required for PDF ingestion.")
+            raise _bad_ingest_request("Select a PDF file before starting ingestion.")
         file_bytes = await file.read()
-        pages = extract_text_from_pdf(file_bytes)
+        try:
+            pages = extract_text_from_pdf(file_bytes)
+        except Exception as exc:
+            logger.info("Could not read uploaded PDF '%s': %s", file.filename, exc)
+            raise _bad_ingest_request(
+                "Could not read or OCR this PDF. Check that it is a valid, unprotected PDF; if this is a scanned PDF, rebuild the backend image so OCR is installed and configured."
+            ) from exc
         if not pages:
-            raise HTTPException(status_code=400, detail="No text could be extracted from the PDF.")
+            raise _bad_ingest_request(
+                "No readable text could be extracted or recognized in this PDF. Check that it is not protected or badly damaged, or upload a clearer copy."
+            )
 
         doc_title = title or (file.filename or "Untitled PDF")
         full_text = "\n\n".join(
@@ -157,9 +146,8 @@ async def ingest_document(
             raw = await file.read()
             content = raw.decode("utf-8", errors="replace")
         if not content:
-            raise HTTPException(
-                status_code=400,
-                detail="Content or file is required for Markdown ingestion.",
+            raise _bad_ingest_request(
+                "Select a Markdown/text file or provide Markdown content before starting ingestion."
             )
         plain_text = extract_text_from_markdown(content)
         doc_title = title or (file.filename or "Untitled Markdown")
@@ -168,7 +156,7 @@ async def ingest_document(
 
     elif source_type == "web":
         if not url:
-            raise HTTPException(status_code=400, detail="URL is required for web ingestion.")
+            raise _bad_ingest_request("Enter a web page URL before starting ingestion.")
         result = await extract_text_from_url(url)
         doc_title = title or result["title"]
         full_text = result["content"]
@@ -178,7 +166,9 @@ async def ingest_document(
         raise HTTPException(status_code=400, detail="Unsupported source type.")
 
     if not chunks:
-        raise HTTPException(status_code=400, detail="Text extraction produced no chunks.")
+        raise _bad_ingest_request(
+            "No usable text was extracted from this source, so there is nothing to ingest."
+        )
 
     logger.info(
         "Ingesting '%s' (%s): %d chunks extracted",

@@ -19,8 +19,9 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000"
 
     # Chunking
-    CHUNK_SIZE: int = 512
-    CHUNK_OVERLAP: int = 50
+    # Approximate tokenizer tokens (word/punctuation units), not characters.
+    CHUNK_SIZE: int = 500
+    CHUNK_OVERLAP: int = 100
 
     # Retrieval
     TOP_K_RESULTS: int = 5
@@ -28,9 +29,10 @@ class Settings(BaseSettings):
     # Embedding model (single — nomic-embed-text only, ~270 MB)
     EMBEDDING_MODEL: str = "nomic-embed-text:latest"
 
-    # LLM model (single — qwen3:4b only, ~2.5 GB)
-    LLM_MODEL: str = "qwen3:4b"
-    DEFAULT_LLM: str = "qwen3:4b"
+    # LLM model (single — qwen2.5:3b)
+    LLM_MODEL: str = "qwen2.5:3b"
+    DEFAULT_LLM: str = "qwen2.5:3b"
+    LLM_TEMPERATURE: float = 0.2
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

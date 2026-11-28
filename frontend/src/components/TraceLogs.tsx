@@ -95,7 +95,7 @@ export default function TraceLogs({ logs, isOpen, onToggle }: TraceLogsProps) {
               {logs.map((log, idx) => (
                 <div key={idx} className="flex items-start gap-2 text-xs font-mono">
                   <span className="text-gray-600 shrink-0">
-                    {log.timestamp.split('T')[1]?.slice(0, 12) || log.timestamp}
+                    {(typeof log.timestamp === 'string' && log.timestamp.split('T')[1]?.slice(0, 12)) || log.timestamp || ''}
                   </span>
                   <span className={`shrink-0 w-20 ${getLevelColor(log.level)}`}>
                     [{log.level}]
